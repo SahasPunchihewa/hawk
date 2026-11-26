@@ -123,7 +123,7 @@ fun SettingsScreen(scaffoldPadding: PaddingValues) {
                 Spacer(Modifier.width(14.dp))
                 Text("YouTube", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Always asks",
+                    "Asks · remembers your last choice",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(end = 12.dp),

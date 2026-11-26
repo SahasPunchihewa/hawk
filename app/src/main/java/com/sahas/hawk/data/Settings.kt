@@ -52,6 +52,28 @@ object Settings {
         prefs.edit().putString("defaultQuality_${platform.name}", key).apply()
     }
 
+    /**
+     * What was last downloaded from YouTube, so the picker can open on the same choice. The tab and
+     * each tab's quality are kept separately: switching to Audio brings back the last audio format.
+     */
+    var youtubeLastKind: MediaKind?
+        get() = prefs.getString("yt_kind", null)?.let { runCatching { MediaKind.valueOf(it) }.getOrNull() }
+        private set(value) = prefs.edit().putString("yt_kind", value?.name).apply()
+
+    /** A [DefaultQuality]-style key ("v:1080", "a:mp3:192", …), or null if nothing was picked yet. */
+    fun youtubeLast(kind: MediaKind): String? = prefs.getString("yt_last_${kind.name}", null)
+
+    fun rememberYoutubeChoice(option: DownloadOption) {
+        val key = when (val spec = option.spec) {
+            // Store the resolution itself, not "best": the top rung differs from video to video.
+            is Spec.Video -> option.title.takeWhile(Char::isDigit).toIntOrNull()?.let { "v:$it" }
+                ?: spec.maxHeight?.let { "v:$it" } ?: DefaultQuality.MAX
+            else -> DefaultQuality.keyFor(option) ?: return
+        }
+        youtubeLastKind = option.kind
+        prefs.edit().putString("yt_last_${option.kind.name}", key).apply()
+    }
+
     var lastEngineUpdate: Long
         get() = prefs.getLong("engineUpdate", 0)
         set(value) = prefs.edit().putLong("engineUpdate", value).apply()

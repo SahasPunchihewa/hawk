@@ -38,6 +38,21 @@ object DefaultQuality {
      * Resolves the saved default against what a link actually offers. A specific resolution means
      * "that, or the closest one below it"; null means the user wants to be asked.
      */
+    /** Position within [options] (all of one kind) that best matches [key], or null for no match. */
+    fun indexIn(options: List<DownloadOption>, key: String?): Int? {
+        if (key == null || options.isEmpty()) return null
+        fun res(o: DownloadOption) = o.title.takeWhile(Char::isDigit).toIntOrNull()
+        val index = when {
+            key == MAX -> 0
+            key.startsWith("v:") -> {
+                val target = key.removePrefix("v:").toIntOrNull() ?: return null
+                options.indexOfFirst { (res(it) ?: 0) <= target }.takeIf { it >= 0 } ?: options.lastIndex
+            }
+            else -> options.indexOfFirst { keyFor(it) == key }
+        }
+        return index.takeIf { it >= 0 }
+    }
+
     fun pick(info: MediaInfo, key: String): DownloadOption? {
         if (key == ASK) return null
         val videos = info.options.filter { it.kind == MediaKind.VIDEO }

@@ -141,14 +141,19 @@ fun MediaSheet(vm: HawkViewModel) {
 @Composable
 private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
     val kinds = remember(info) { info.options.map { it.kind }.distinct() }
-    var kind by remember(info) { mutableStateOf(kinds.first()) }
+    val youtube = info.platform == Platform.YOUTUBE
+    // YouTube opens on whatever was downloaded last time: same tab, same quality.
+    var kind by remember(info) {
+        mutableStateOf(Settings.youtubeLastKind?.takeIf { youtube && it in kinds } ?: kinds.first())
+    }
     val options = remember(info, kind) { info.options.filter { it.kind == kind } }
     var selected by remember(info, kind) {
-        // YouTube's top rung can be a multi-gigabyte 4K file; start at 1080p and let people opt up.
+        val remembered = if (youtube) DefaultQuality.indexIn(options, Settings.youtubeLast(kind)) else null
+        // With nothing remembered, start YouTube at 1080p: its top rung can be a multi-gigabyte 4K file.
         val sensible = options.indexOfFirst {
             (it.title.takeWhile(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE) <= 1080
         }
-        mutableIntStateOf(if (info.platform == Platform.YOUTUBE && kind == MediaKind.VIDEO && sensible > 0) sensible else 0)
+        mutableIntStateOf(remembered ?: if (youtube && kind == MediaKind.VIDEO && sensible > 0) sensible else 0)
     }
 
     var makeDefault by remember(info) { mutableStateOf(false) }
@@ -263,6 +268,7 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
             icon = Icons.Rounded.Download,
             onClick = {
                 if (makeDefault) DefaultQuality.keyFor(choice)?.let { Settings.setDefaultQuality(info.platform, it) }
+                if (youtube) Settings.rememberYoutubeChoice(choice)
                 onDownload(choice)
             },
             modifier = Modifier.fillMaxWidth(),
