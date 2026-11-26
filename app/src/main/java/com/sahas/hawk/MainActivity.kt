@@ -71,8 +71,8 @@ class HawkViewModel : ViewModel() {
                 lookup = Lookup.Failed(e.message ?: "Something went wrong")
                 return@launch
             }
-            // With a default quality set there is nothing to ask: start the download right away.
-            val preset = DefaultQuality.pick(info, Settings.defaultQuality.value)
+            // With a default quality set for this platform there is nothing to ask: start the download right away.
+            val preset = DefaultQuality.pick(info, Settings.defaultQuality(info.platform))
             if (preset != null) download(info, preset) else lookup = Lookup.Found(info)
         }
     }

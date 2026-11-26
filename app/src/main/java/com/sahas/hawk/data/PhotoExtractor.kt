@@ -6,6 +6,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.math.BigInteger
 import java.util.concurrent.TimeUnit
 
@@ -150,27 +151,73 @@ object PhotoExtractor {
         )
     }
 
-    /** Signed-out path: the public embed page. Photos only; anything with video is left to yt-dlp. */
+    /**
+     * Instagram only fills the embed page with post data for requests that look like a browser
+     * navigating to it; anything else gets an empty app shell.
+     */
+    private val browserNavigation = mapOf(
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Sec-Fetch-Mode" to "navigate",
+        "Sec-Fetch-Dest" to "document",
+    )
+
+    private val contextJson = Regex(""""contextJSON"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+
+    /** Signed-out path: the public embed page. A lone video is left to yt-dlp. */
     private fun instagramEmbed(url: String, code: String): MediaInfo? {
-        val html = Http.get("https://www.instagram.com/p/$code/embed/captioned/")
-            .replace("\\\\/", "/").replace("\\/", "/")
-            .replace("\\\\u0026", "&").replace("\\u0026", "&")
-            .replace("\\\"", "\"")
-        if (html.contains("\"is_video\":true") || html.contains("\"video_url\":\"http")) return null
-        var urls = Regex(""""display_url":"(https://[^"]+)"""").findAll(html)
-            .map { it.groupValues[1] }.distinctBy { it.substringBefore('?') }.toList()
-        if (urls.isEmpty()) {
-            if (html.contains("EmbeddedMediaVideo") || html.contains("Sprite PlayButtonSprite")) return null
-            urls = Regex("""class="EmbeddedMediaImage"[^>]*?src="([^"]+)"""").findAll(html)
-                .map { it.groupValues[1].replace("&amp;", "&") }.toList()
-        }
-        if (urls.isEmpty()) return null
+        val html = Http.get("https://www.instagram.com/p/$code/embed/captioned/", browserNavigation)
         val user = Regex("""class="UsernameText">([^<]+)<""").find(html)?.groupValues?.get(1)
+
+        // Carousels (and some single posts) carry the full post as a JSON string inside the page.
+        val media = contextJson.find(html)?.groupValues?.get(1)?.let { escaped ->
+            runCatching {
+                val text = JSONTokener("\"$escaped\"").nextValue() as String
+                JSONObject(text).optJSONObject("gql_data")?.optJSONObject("shortcode_media")
+            }.getOrNull()
+        }
+        if (media != null) {
+            val edges = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+            val nodes = edges?.let { arr -> List(arr.length()) { arr.getJSONObject(it).getJSONObject("node") } }
+                ?: listOf(media)
+            var videos = 0
+            val urls = nodes.mapNotNull { node ->
+                if (node.optBoolean("is_video")) {
+                    node.optString("video_url").takeIf { it.startsWith("http") }?.also { videos++ }
+                } else {
+                    node.optString("display_url").takeIf { it.startsWith("http") }
+                }
+            }
+            if (urls.isEmpty() || (nodes.size == 1 && videos == 1)) return null
+            val caption = media.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")
+                ?.optJSONObject(0)?.optJSONObject("node")?.optString("text").orEmpty()
+            val owner = media.optJSONObject("owner")?.optString("username")?.takeIf { it.isNotBlank() } ?: user
+            return photoInfo(
+                url, Platform.INSTAGRAM,
+                title = caption.ifBlank { owner?.let { "Instagram post by $it" } ?: "Instagram post" },
+                uploader = owner?.let { "@$it" },
+                urls = urls, videoCount = videos,
+                thumbnail = nodes.first().optString("display_url").takeIf { it.startsWith("http") },
+                referer = "https://www.instagram.com/",
+            )
+        }
+
+        // Plain single photos only have the rendered <img>; take its largest candidate.
+        if (html.contains("EmbeddedMediaVideo") || html.contains("Sprite PlayButtonSprite")) return null
+        val img = Regex("""<img[^>]*class="EmbeddedMediaImage"[^>]*>""").find(html)?.value ?: return null
+        fun attr(name: String) = Regex("""\b$name="([^"]+)"""").find(img)?.groupValues?.get(1)?.replace("&amp;", "&")
+        val best = attr("srcset")?.split(',')
+            ?.mapNotNull { part ->
+                val bits = part.trim().split(' ')
+                val width = bits.getOrNull(1)?.removeSuffix("w")?.toIntOrNull() ?: return@mapNotNull null
+                bits[0] to width
+            }
+            ?.maxByOrNull { it.second }?.first
+            ?: attr("src") ?: return null
         return photoInfo(
             url, Platform.INSTAGRAM,
             title = user?.let { "Instagram post by $it" } ?: "Instagram post",
             uploader = user?.let { "@$it" },
-            urls = urls, videoCount = 0,
+            urls = listOf(best), videoCount = 0,
             referer = "https://www.instagram.com/",
         )
     }

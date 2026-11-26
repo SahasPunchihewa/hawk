@@ -89,7 +89,9 @@ fun MediaSheet(vm: HawkViewModel) {
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(Modifier.height(4.dp))
-                    val preset by Settings.defaultQuality.collectAsStateWithLifecycle()
+                    val presets by Settings.defaultQualities.collectAsStateWithLifecycle()
+                    val preset = presets[state.platform]?.takeIf { state.platform in Settings.presetPlatforms }
+                        ?: DefaultQuality.ASK
                     Text(
                         if (preset == DefaultQuality.ASK) "Finding every quality that's available"
                         else "Will download straight away · ${DefaultQuality.label(preset)}",
@@ -228,7 +230,7 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
         }
 
         val choice = options[selected.coerceIn(options.indices)]
-        if (DefaultQuality.keyFor(choice) != null) {
+        if (DefaultQuality.keyFor(choice) != null && info.platform in Settings.presetPlatforms) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small)
                     .toggleable(value = makeDefault, role = Role.Checkbox, onValueChange = { makeDefault = it })
@@ -237,7 +239,11 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
             ) {
                 Checkbox(checked = makeDefault, onCheckedChange = null, modifier = Modifier.padding(10.dp))
                 Column {
-                    Text("Always use this quality", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (info.platform == Platform.OTHER) "Always use this quality for other sites"
+                        else "Always use this quality for ${info.platform.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     Text(
                         "Skip this step next time. Change it in Settings.",
                         style = MaterialTheme.typography.bodySmall,
@@ -256,7 +262,7 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
             },
             icon = Icons.Rounded.Download,
             onClick = {
-                if (makeDefault) DefaultQuality.keyFor(choice)?.let(Settings::setDefaultQuality)
+                if (makeDefault) DefaultQuality.keyFor(choice)?.let { Settings.setDefaultQuality(info.platform, it) }
                 onDownload(choice)
             },
             modifier = Modifier.fillMaxWidth(),

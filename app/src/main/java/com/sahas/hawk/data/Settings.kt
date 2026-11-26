@@ -14,15 +14,23 @@ object Settings {
     val themeMode = MutableStateFlow(ThemeMode.SYSTEM)
     val dynamicColor = MutableStateFlow(false)
 
-    /** A [DefaultQuality] key; anything other than "ask" downloads straight away. */
-    val defaultQuality = MutableStateFlow(DefaultQuality.ASK)
+    /**
+     * A [DefaultQuality] key per platform; anything other than "ask" downloads straight away.
+     * YouTube is deliberately absent: its quality range is too wide to pick blindly, so it always asks.
+     */
+    val defaultQualities = MutableStateFlow<Map<Platform, String>>(emptyMap())
+
+    /** Platforms that can have a default, in the order Settings lists them. */
+    val presetPlatforms = listOf(Platform.TIKTOK, Platform.INSTAGRAM, Platform.FACEBOOK, Platform.OTHER)
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         themeMode.value = runCatching { ThemeMode.valueOf(prefs.getString("theme", null)!!) }
             .getOrDefault(ThemeMode.SYSTEM)
         dynamicColor.value = prefs.getBoolean("dynamic", false)
-        defaultQuality.value = prefs.getString("defaultQuality", null) ?: DefaultQuality.ASK
+        defaultQualities.value = presetPlatforms.mapNotNull { platform ->
+            prefs.getString("defaultQuality_${platform.name}", null)?.let { platform to it }
+        }.toMap()
     }
 
     fun setTheme(mode: ThemeMode) {
@@ -35,9 +43,13 @@ object Settings {
         prefs.edit().putBoolean("dynamic", on).apply()
     }
 
-    fun setDefaultQuality(key: String) {
-        defaultQuality.value = key
-        prefs.edit().putString("defaultQuality", key).apply()
+    fun defaultQuality(platform: Platform): String =
+        if (platform in presetPlatforms) defaultQualities.value[platform] ?: DefaultQuality.ASK else DefaultQuality.ASK
+
+    fun setDefaultQuality(platform: Platform, key: String) {
+        if (platform !in presetPlatforms) return
+        defaultQualities.value = defaultQualities.value + (platform to key)
+        prefs.edit().putString("defaultQuality_${platform.name}", key).apply()
     }
 
     var lastEngineUpdate: Long
@@ -58,7 +70,7 @@ enum class Account(
 ) {
     INSTAGRAM(
         "Instagram", "https://www.instagram.com/accounts/login/", "instagram.com", "sessionid",
-        "Needed for stories, photo posts and private accounts you follow",
+        "Needed for stories and private accounts you follow",
     ),
     FACEBOOK(
         "Facebook", "https://m.facebook.com/login/", "facebook.com", "c_user",

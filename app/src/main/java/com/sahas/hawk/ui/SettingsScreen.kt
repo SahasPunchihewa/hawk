@@ -117,35 +117,53 @@ fun SettingsScreen(scaffoldPadding: PaddingValues) {
         }
 
         Section("DEFAULT QUALITY") {
-            val preset by Settings.defaultQuality.collectAsStateWithLifecycle()
-            var open by remember { mutableStateOf(false) }
+            val presets by Settings.defaultQualities.collectAsStateWithLifecycle()
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("When I add a link", style = MaterialTheme.typography.titleSmall)
+                GlyphTile(Platform.YOUTUBE.icon, Color(Platform.YOUTUBE.color))
+                Spacer(Modifier.width(14.dp))
+                Text("YouTube", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Always asks",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+            }
+            for (platform in Settings.presetPlatforms) {
+                Divider()
+                val preset = presets[platform] ?: DefaultQuality.ASK
+                var open by remember { mutableStateOf(false) }
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlyphTile(platform.icon, Color(platform.color))
+                    Spacer(Modifier.width(14.dp))
                     Text(
-                        if (preset == DefaultQuality.ASK) "Hawk shows the available qualities and lets you choose"
-                        else "Hawk downloads straight away. If a video doesn't have this quality, it takes the closest one below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (platform == Platform.OTHER) "Other sites" else platform.label,
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
                     )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box {
-                    FilledTonalButton(onClick = { open = true }) {
-                        Text(DefaultQuality.label(preset))
-                        Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
-                    }
-                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                        for ((key, label) in DefaultQuality.choices) {
-                            DropdownMenuItem(
-                                text = { Text(label, fontWeight = if (key == preset) FontWeight.Bold else null) },
-                                onClick = { Settings.setDefaultQuality(key); open = false },
-                            )
+                    Box {
+                        FilledTonalButton(onClick = { open = true }) {
+                            Text(DefaultQuality.label(preset))
+                            Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
+                        }
+                        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                            for ((key, label) in DefaultQuality.choices) {
+                                DropdownMenuItem(
+                                    text = { Text(label, fontWeight = if (key == preset) FontWeight.Bold else null) },
+                                    onClick = { Settings.setDefaultQuality(platform, key); open = false },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+        Text(
+            "With a quality set, links from that app download straight away. If a video doesn't have that " +
+                "quality, Hawk takes the closest one below.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+        )
 
         Section("ACCOUNTS") {
             Account.entries.forEachIndexed { index, account ->
