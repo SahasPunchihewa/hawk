@@ -74,6 +74,17 @@ object Settings {
         prefs.edit().putString("yt_last_${option.kind.name}", key).apply()
     }
 
+    /**
+     * How long lookups for a platform have been taking, as a running average. A lookup reports no
+     * progress of its own, so the loading bar paces itself against this.
+     */
+    fun expectedLookupMillis(platform: Platform): Long = prefs.getLong("lookup_ms_${platform.name}", 8_000)
+
+    fun recordLookupMillis(platform: Platform, millis: Long) {
+        val blended = (expectedLookupMillis(platform) * 0.6 + millis * 0.4).toLong().coerceIn(1_500, 60_000)
+        prefs.edit().putLong("lookup_ms_${platform.name}", blended).apply()
+    }
+
     var lastEngineUpdate: Long
         get() = prefs.getLong("engineUpdate", 0)
         set(value) = prefs.edit().putLong("engineUpdate", value).apply()

@@ -1,6 +1,18 @@
 package com.sahas.hawk.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import com.sahas.hawk.ui.theme.BrandBrush
+import kotlin.math.exp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +37,6 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -70,35 +81,22 @@ import com.sahas.hawk.data.formatDuration
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaSheet(vm: HawkViewModel) {
+    // Closing is deliberate only: the back button or the sheet's own Close/Cancel. Swiping down or
+    // tapping outside would throw away a finished lookup, which then has to be fetched all over again.
     ModalBottomSheet(
         onDismissRequest = vm::dismissLookup,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetGesturesEnabled = false,
+        dragHandle = null,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = true, shouldDismissOnClickOutside = false),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+        Box(
+            Modifier.fillMaxWidth().navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp),
+        ) {
             when (val state = vm.lookup) {
-                is Lookup.Loading -> Column(
-                    Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator(strokeWidth = 3.dp)
-                    Spacer(Modifier.height(20.dp))
-                    Text(
-                        if (state.platform == Platform.OTHER) "Looking up this link…"
-                        else "Looking up this ${state.platform.label} link…",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    val presets by Settings.defaultQualities.collectAsStateWithLifecycle()
-                    val preset = presets[state.platform]?.takeIf { state.platform in Settings.presetPlatforms }
-                        ?: DefaultQuality.ASK
-                    Text(
-                        if (preset == DefaultQuality.ASK) "Finding every quality that's available"
-                        else "Will download straight away · ${DefaultQuality.label(preset)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                is Lookup.Loading -> LookupProgress(state.platform, onCancel = vm::dismissLookup)
 
                 is Lookup.Failed -> Column(
                     Modifier.fillMaxWidth().padding(vertical = 20.dp),
@@ -130,16 +128,74 @@ fun MediaSheet(vm: HawkViewModel) {
                     }
                 }
 
-                is Lookup.Found -> Found(state.info) { vm.download(state.info, it) }
+                is Lookup.Found -> Found(state.info, onClose = vm::dismissLookup) { vm.download(state.info, it) }
                 Lookup.Idle -> Unit
             }
         }
     }
 }
 
+/**
+ * A lookup has no real progress to report, so the bar paces itself against how long lookups for
+ * this platform have recently taken: it reaches about 90% at the usual time and then creeps,
+ * never claiming to be finished before the result is actually in.
+ */
+@Composable
+private fun LookupProgress(platform: Platform, onCancel: () -> Unit) {
+    val expected = remember(platform) { Settings.expectedLookupMillis(platform).toFloat() }
+    var progress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val elapsed = (now - start) / 1_000_000f
+                progress = (1f - exp(-2.3f * elapsed / expected)).coerceIn(0f, 0.99f)
+            }
+        }
+    }
+    val percent = (progress * 100).toInt()
+    val presets by Settings.defaultQualities.collectAsStateWithLifecycle()
+    val preset = presets[platform]?.takeIf { platform in Settings.presetPlatforms } ?: DefaultQuality.ASK
+
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            "$percent%",
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier.fillMaxWidth().height(12.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .progressSemantics(progress),
+        ) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(progress).clip(CircleShape).background(BrandBrush))
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            if (platform == Platform.OTHER) "Looking up this link…" else "Looking up this ${platform.label} link…",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            when {
+                preset != DefaultQuality.ASK -> "Will download straight away · ${DefaultQuality.label(preset)}"
+                percent < 35 -> "Connecting…"
+                percent < 75 -> "Reading the details…"
+                else -> "Finding every quality that's available…"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
+private fun Found(info: MediaInfo, onClose: () -> Unit, onDownload: (DownloadOption) -> Unit) {
     val kinds = remember(info) { info.options.map { it.kind }.distinct() }
     val youtube = info.platform == Platform.YOUTUBE
     // YouTube opens on whatever was downloaded last time: same tab, same quality.
@@ -186,7 +242,7 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
                 }
             }
             Spacer(Modifier.width(14.dp))
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(
                     info.title, style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -201,6 +257,9 @@ private fun Found(info: MediaInfo, onDownload: (DownloadOption) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.Top)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close")
             }
         }
 

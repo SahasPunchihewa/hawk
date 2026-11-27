@@ -3,6 +3,7 @@ package com.sahas.hawk
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -63,8 +64,10 @@ class HawkViewModel : ViewModel() {
         lookupId++
         lookup = Lookup.Loading(Platform.from(link))
         job = viewModelScope.launch {
+            val platform = Platform.from(link)
+            val started = SystemClock.elapsedRealtime()
             val info = try {
-                Engine.fetch(link)
+                Engine.fetch(link).also { Settings.recordLookupMillis(platform, SystemClock.elapsedRealtime() - started) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
