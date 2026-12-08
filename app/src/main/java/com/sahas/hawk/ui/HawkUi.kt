@@ -78,7 +78,7 @@ fun HawkUi(vm: HawkViewModel) {
             when (tab) {
                 Tab.HOME -> HomeScreen(vm, padding)
                 Tab.DOWNLOADS -> DownloadsScreen(items, padding, onBrowse = { vm.tab = Tab.HOME })
-                Tab.SETTINGS -> SettingsScreen(padding)
+                Tab.SETTINGS -> SettingsScreen(padding, onMedia = vm::present) { vm.fetch(it) }
             }
         }
     }

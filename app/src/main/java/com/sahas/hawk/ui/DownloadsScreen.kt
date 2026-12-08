@@ -127,7 +127,8 @@ private fun DownloadCard(item: DownloadItem, modifier: Modifier = Modifier) {
                     modifier = Modifier.align(Alignment.Center).size(26.dp),
                 )
                 AsyncImage(
-                    model = item.thumbnail, contentDescription = null,
+                    model = item.thumbnail?.takeIf { it.isNotBlank() } ?: item.files.firstOrNull()?.uri?.takeIf { done },
+                    contentDescription = null,
                     contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
                 )
                 Box(

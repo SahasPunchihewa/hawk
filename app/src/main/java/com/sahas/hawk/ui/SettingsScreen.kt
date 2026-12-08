@@ -1,10 +1,18 @@
 package com.sahas.hawk.ui
 
-import android.annotation.SuppressLint
 import android.os.Build
 import android.webkit.CookieManager
+import com.sahas.hawk.data.PhotoExtractor
+import com.sahas.hawk.data.MediaInfo
+import org.json.JSONTokener
+import org.json.JSONObject
+import android.webkit.WebResourceResponse
+import android.webkit.WebResourceRequest
+import kotlinx.coroutines.delay
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.LaunchedEffect
+import android.widget.Toast
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +67,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sahas.hawk.data.Account
+import com.sahas.hawk.data.Browser
 import com.sahas.hawk.data.DefaultQuality
 import com.sahas.hawk.data.Engine
 import com.sahas.hawk.data.Platform
@@ -68,7 +77,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(scaffoldPadding: PaddingValues) {
+fun SettingsScreen(scaffoldPadding: PaddingValues, onMedia: (MediaInfo) -> Unit, onFetch: (String) -> Unit) {
     val mode by Settings.themeMode.collectAsStateWithLifecycle()
     val dynamic by Settings.dynamicColor.collectAsStateWithLifecycle()
     val version by Engine.version.collectAsStateWithLifecycle()
@@ -184,7 +193,8 @@ fun SettingsScreen(scaffoldPadding: PaddingValues) {
                     }
                     Spacer(Modifier.width(8.dp))
                     if (signedIn) {
-                        OutlinedButton(onClick = { account.signOut(); accountsVersion++ }) { Text("Sign out") }
+                        TextButton(onClick = { account.signOut(); accountsVersion++ }) { Text("Sign out") }
+                        FilledTonalButton(onClick = { login = account }) { Text("Open") }
                     } else {
                         FilledTonalButton(onClick = { login = account }) { Text("Sign in") }
                     }
@@ -246,11 +256,24 @@ fun SettingsScreen(scaffoldPadding: PaddingValues) {
     }
 
     login?.let { account ->
-        LoginDialog(account) {
-            CookieManager.getInstance().flush()
-            login = null
-            accountsVersion++
-        }
+        LoginDialog(
+            account,
+            onDownload = { url ->
+                login = null
+                accountsVersion++
+                onFetch(url)
+            },
+            onMedia = { info ->
+                login = null
+                accountsVersion++
+                onMedia(info)
+            },
+            onClose = {
+                CookieManager.getInstance().flush()
+                login = null
+                accountsVersion++
+            },
+        )
     }
 }
 
@@ -270,34 +293,167 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun Divider() = HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-@SuppressLint("SetJavaScriptEnabled")
+/**
+ * The site itself, inside Hawk. Signed out it is the sign-in page; signed in it is a browser with
+ * a Download button that hands whatever is on screen (a video, reel or story) to the downloader.
+ */
 @Composable
-private fun LoginDialog(account: Account, onClose: () -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+private fun LoginDialog(
+    account: Account, onDownload: (String) -> Unit, onMedia: (MediaInfo) -> Unit, onClose: () -> Unit,
+) {
+    // Video files the page has asked for, newest last: the fallback when the player hides its source.
+    val requested = remember { java.util.Collections.synchronizedList(ArrayList<String>()) }
+    val context = LocalContext.current
+    var web by remember { mutableStateOf<WebView?>(null) }
+    // Read live: signing in happens inside this very dialog.
+    var signedIn by remember { mutableStateOf(account.signedIn) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            signedIn = account.signedIn
+        }
+    }
+    // Back steps through the site's pages first, and only then leaves.
+    val back = { web?.takeIf { it.canGoBack() }?.goBack() ?: onClose() }
+    Dialog(onDismissRequest = back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.systemBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Close") }
                     Text(
-                        "Sign in to ${account.label}", style = MaterialTheme.typography.titleMedium,
+                        if (signedIn) account.label else "Sign in to ${account.label}",
+                        style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onClose) { Text("Done") }
+                    if (signedIn) {
+                        FilledTonalButton(
+                            onClick = {
+                                val url = web?.url.orEmpty()
+                                val path = url.substringAfter("://").substringAfter('/', "").substringBefore('#')
+                                // Facebook often keeps the feed's address while a story plays on top of it.
+                                val noAddress = path.isBlank() || path.startsWith("?") || path.startsWith("home")
+                                val story = Regex("stor(y|ies)|highlight", RegexOption.IGNORE_CASE).containsMatchIn(url)
+                                CookieManager.getInstance().flush()
+                                if (!noAddress && !story) {
+                                    // An ordinary video page: the downloader can offer every quality.
+                                    onDownload(url)
+                                } else {
+                                    // Otherwise take the file the page itself is showing right now.
+                                    web?.evaluateJavascript(ON_SCREEN_MEDIA) { raw ->
+                                        val found = runCatching {
+                                            JSONObject(JSONTokener(raw ?: "null").nextValue() as String)
+                                        }.getOrNull()
+                                        var media = found?.optString("u").orEmpty()
+                                        var isVideo = found?.optBoolean("v") == true
+                                        if (account == Account.INSTAGRAM && story) {
+                                            // Instagram's player streams in pieces; ask for the real file instead,
+                                            // naming what is on screen so a highlight yields just that item.
+                                            val shown = found?.optJSONArray("h")
+                                                ?.let { names -> List(names.length()) { names.optString(it) } }
+                                                .orEmpty().filter { it.isNotBlank() }.take(12)
+                                            onDownload(if (shown.isEmpty()) url else "$url#hawk=${shown.joinToString(",")}")
+                                            return@evaluateJavascript
+                                        }
+                                        if (!media.startsWith("http") && (isVideo || story)) {
+                                            synchronized(requested) { requested.lastOrNull() }?.let {
+                                                media = it
+                                                isVideo = true
+                                            }
+                                        }
+                                        when {
+                                            media.startsWith("http") ->
+                                                onMedia(PhotoExtractor.captured(url, media, isVideo, found?.optString("p")))
+                                            !noAddress -> onDownload(url)
+                                            else -> Toast.makeText(
+                                                context, "Open a video, reel or story first, then tap Download",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) { Text("Download") }
+                    } else {
+                        TextButton(onClick = onClose) { Text("Done") }
+                    }
+                }
+                if (signedIn) {
+                    Text(
+                        "Open a video, reel or story, then tap Download.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    )
                 }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        WebView(context).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            webViewClient = WebViewClient()
-                            loadUrl(account.loginUrl)
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            Browser.configure(this)
+                            webViewClient = object : Browser.Client() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView, request: WebResourceRequest,
+                                ): WebResourceResponse? {
+                                    val u = request.url
+                                    if (u.path.orEmpty().endsWith(".mp4")) {
+                                        // Players fetch in byte ranges; without them the address is the whole file.
+                                        val whole = u.buildUpon().clearQuery().apply {
+                                            for (name in u.queryParameterNames) {
+                                                if (name != "bytestart" && name != "byteend") {
+                                                    appendQueryParameter(name, u.getQueryParameter(name))
+                                                }
+                                            }
+                                        }.build().toString()
+                                        requested.remove(whole)
+                                        requested.add(whole)
+                                    }
+                                    return null
+                                }
+                            }
+                            loadUrl(if (account.signedIn) account.homeUrl else account.loginUrl)
+                            web = this
                         }
                     },
-                    onRelease = { it.destroy() },
+                    onRelease = { web = null; it.destroy() },
                 )
             }
         }
     }
 }
+
+/**
+ * Finds what fills the screen: the biggest visible video, or failing that the biggest visible
+ * image. Returns {v: is video, u: file address, p: poster, h: file names of the images showing};
+ * u may be empty or a blob: address.
+ */
+private val ON_SCREEN_MEDIA = """
+    (function () {
+      function shown(e) {
+        var r = e.getBoundingClientRect();
+        var w = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
+        var h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+        return w > 0 && h > 0 ? w * h : 0;
+      }
+      function name(u) { return (u || '').split('?')[0].split('/').pop(); }
+      var screen = innerWidth * innerHeight, video = null, va = 0, image = null, ia = 0, names = [];
+      [].forEach.call(document.querySelectorAll('img'), function (i) {
+        if (i.getBoundingClientRect().width > innerWidth * 0.3 && shown(i)) names.push(name(i.currentSrc || i.src));
+      });
+      [].forEach.call(document.querySelectorAll('video'), function (v) {
+        var a = shown(v);
+        if (a > va) { va = a; video = v; }
+      });
+      if (video && va > screen * 0.15) {
+        var source = video.querySelector('source');
+        if (video.poster) names.unshift(name(video.poster));
+        return JSON.stringify({ v: true, u: video.currentSrc || video.src || (source && source.src) || '', p: video.poster || '', h: names });
+      }
+      [].forEach.call(document.querySelectorAll('img'), function (i) {
+        var a = shown(i);
+        if (a > ia && i.naturalWidth >= 300) { ia = a; image = i; }
+      });
+      if (image && ia > screen * 0.45) return JSON.stringify({ v: false, u: image.currentSrc || image.src, p: '', h: names });
+      return JSON.stringify({ h: names });
+    })()
+""".trimIndent()

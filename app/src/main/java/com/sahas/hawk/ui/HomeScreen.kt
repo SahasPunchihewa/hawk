@@ -206,7 +206,7 @@ fun HomeScreen(vm: HawkViewModel, scaffoldPadding: PaddingValues) {
             Platform.YOUTUBE to "Videos up to 4K · Audio",
             Platform.TIKTOK to "Videos · Photo posts",
             Platform.INSTAGRAM to "Reels · Photos · Stories",
-            Platform.FACEBOOK to "Videos · Reels",
+            Platform.FACEBOOK to "Videos · Reels · Stories",
         )
         for (row in supported.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

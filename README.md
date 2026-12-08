@@ -14,7 +14,7 @@
 |---|---|
 | **YouTube** | Videos in the quality you pick (up to 4K), or just the audio as MP3 or M4A |
 | **Instagram** | Reels, videos, single photos and photo carousels. Stories need you to sign in |
-| **Facebook** | Videos and reels |
+| **Facebook** | Videos and reels. Stories need you to sign in |
 | **TikTok** | Videos and photo posts |
 
 Hawk also works with many other video sites; paste the link and see.
@@ -61,7 +61,7 @@ YouTube always asks, because its videos range from tiny to several gigabytes.
 Most public posts download without an account. Sign in under **Settings → Accounts** for:
 
 - Instagram stories and posts from private accounts you follow
-- Facebook videos shared only with friends
+- Facebook stories and videos shared only with friends
 - TikTok posts that are private or age-restricted
 
 You sign in on the site's own page inside Hawk. Hawk never sees your password; it only reuses the session on your phone.
@@ -69,7 +69,7 @@ You sign in on the site's own page inside Hawk. Hawk never sees your password; i
 ## Good to know
 
 - **Something stopped working?** Sites change often. Go to **Settings → Download engine** and tap **Update**. Hawk also updates this by itself once a day.
-- **Facebook stories and photos** are not supported.
+- **Facebook photo posts** are not supported.
 - **Themes:** Hawk follows your phone's light or dark mode. You can change it, or match your wallpaper colours, in Settings.
 - **Android 10 or newer** is required.
 - Only download things you own or have permission to save.

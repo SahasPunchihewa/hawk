@@ -114,6 +114,9 @@ enum class Account(
         "Only needed for private or age-restricted posts",
     );
 
+    /** Where browsing starts once signed in. */
+    val homeUrl: String get() = "https://" + loginUrl.removePrefix("https://").substringBefore('/') + "/"
+
     val cookies: String? get() = CookieManager.getInstance().getCookie("https://www.$domain")
 
     val signedIn: Boolean

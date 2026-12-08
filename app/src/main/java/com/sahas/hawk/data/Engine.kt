@@ -80,24 +80,43 @@ object Engine {
 
     // ---- Lookup -------------------------------------------------------------------------
 
-    suspend fun fetch(url: String): MediaInfo = withContext(Dispatchers.IO) {
+    suspend fun fetch(link: String): MediaInfo = withContext(Dispatchers.IO) {
+        var url = Http.resolve(link)
+        if ("instagram.com/share/" in url) {
+            // Instagram's share links only redirect for a browser.
+            Browser.read(url, "location.pathname.indexOf('/share/') < 0 ? location.href : null", timeoutMs = 15_000)
+                ?.let { url = it }
+        }
         val platform = Platform.from(url)
-        val photoCapable = platform == Platform.TIKTOK || platform == Platform.INSTAGRAM
-        if (PhotoExtractor.isPhotoCandidate(url, platform)) {
-            runCatching { PhotoExtractor.extract(url, platform) }.getOrNull()?.let { return@withContext it }
+        val own = platform == Platform.TIKTOK || platform == Platform.INSTAGRAM
+        if (PhotoExtractor.goesFirst(url, platform)) {
+            extractOwn(url, platform)?.let { return@withContext it }
+            if (PhotoExtractor.isStory(url, platform)) error("This story couldn't be opened")
         }
         awaitReady()
         val video = runCatching { videoInfo(url, platform) }
         video.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         video.getOrNull()?.let { info ->
             // A TikTok slideshow looks like an audio-only post to yt-dlp.
-            val slideshow = photoCapable && info.options.none { it.kind == MediaKind.VIDEO }
+            val slideshow = own && info.options.none { it.kind == MediaKind.VIDEO }
             if (!slideshow) return@withContext info
         }
-        if (photoCapable && !PhotoExtractor.isPhotoCandidate(url, platform)) {
-            runCatching { PhotoExtractor.extract(url, platform) }.getOrNull()?.let { return@withContext it }
+        if (own && !PhotoExtractor.goesFirst(url, platform)) {
+            extractOwn(url, platform)?.let { return@withContext it }
         }
         video.getOrElse { throw IllegalStateException(friendlyError(it, platform)) }
+    }
+
+    /** Null means "not ours, let yt-dlp try"; a known reason for failure goes straight to the user. */
+    private suspend fun extractOwn(url: String, platform: Platform): MediaInfo? = try {
+        PhotoExtractor.extract(url, platform)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Explained) {
+        throw IllegalStateException(e.message)
+    } catch (e: Throwable) {
+        android.util.Log.w("Hawk", "Own extractor failed for $url", e)
+        null
     }
 
     private fun baseRequest(url: String, platform: Platform) = YoutubeDLRequest(url).apply {
@@ -241,6 +260,19 @@ object Engine {
                 else -> ytdlp(item, dir, onProgress)
             }
             coroutineContext.ensureActive()
+            if (item.spec is Spec.Direct) {
+                for (file in dir.listFiles().orEmpty()) {
+                    val named = Mp4.nameByContent(file)
+                    if (named.extension.lowercase() in setOf("mp4", "m4v", "mov") && Mp4.isFragmented(named)) {
+                        onProgress(100f, 0, "Finishing video…")
+                        Mp4.rewrite(named)
+                    }
+                    if (named.extension.lowercase() in setOf("mp4", "m4v", "mov")) Mp4.stampNow(named)
+                    if (named.extension.lowercase() == "mp4" && Mp4.soundOnly(named)) {
+                        error("Only the sound track of this video could be reached, so nothing was saved")
+                    }
+                }
+            }
             val keep = when (item.kind) {
                 MediaKind.IMAGE -> null
                 MediaKind.AUDIO -> setOf("mp3", "m4a", "opus", "ogg", "aac", "flac", "wav", "webm")
@@ -322,32 +354,52 @@ object Engine {
             onProgress(index * 100f / spec.urls.size, 0, "File ${index + 1} of ${spec.urls.size}")
             val request = Request.Builder().url(url)
                 .header("User-Agent", Http.UA).header("Referer", spec.referer).build()
-            Http.client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) error("Server refused file ${index + 1} (HTTP ${resp.code})")
-                val body = resp.body ?: error("Empty response")
-                val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
-                val ext = when (type) {
-                    "image/jpeg" -> "jpg"
-                    "video/mp4" -> "mp4"
-                    else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(type)
-                        ?: url.substringBefore('?').substringAfterLast('.', "").takeIf { it.length in 2..4 }
-                        ?: "jpg"
+            // One flaky file shouldn't sink a whole carousel.
+            var attempt = 0
+            while (true) {
+                try {
+                    directFile(request, item, spec, index, base, dir, onProgress)
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (++attempt >= 3) throw e
+                    kotlinx.coroutines.delay(800L * attempt)
                 }
-                val suffix = if (spec.urls.size > 1) " (${index + 1})" else ""
-                val total = body.contentLength()
-                File(dir, "$base$suffix [${item.id.take(6)}].$ext").outputStream().use { out ->
-                    val input = body.byteStream()
-                    val buf = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        if (total > 0) {
-                            onProgress((index + done.toFloat() / total) * 100f / spec.urls.size, 0, null)
-                        }
+            }
+        }
+    }
+
+    private suspend fun directFile(
+        request: Request, item: DownloadItem, spec: Spec.Direct, index: Int, base: String, dir: File,
+        onProgress: (Float, Long, String?) -> Unit,
+    ) {
+        val url = request.url.toString()
+        Http.client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) error("Server refused file ${index + 1} (HTTP ${resp.code})")
+            val body = resp.body ?: error("Empty response")
+            val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
+            val ext = when (type) {
+                "image/jpeg" -> "jpg"
+                "video/mp4" -> "mp4"
+                else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(type)
+                    ?: url.substringBefore('?').substringAfterLast('.', "").takeIf { it.length in 2..4 }
+                    ?: "jpg"
+            }
+            val suffix = if (spec.urls.size > 1) " (${index + 1})" else ""
+            val total = body.contentLength()
+            File(dir, "$base$suffix [${item.id.take(6)}].$ext").outputStream().use { out ->
+                val input = body.byteStream()
+                val buf = ByteArray(64 * 1024)
+                var done = 0L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    if (total > 0) {
+                        onProgress((index + done.toFloat() / total) * 100f / spec.urls.size, 0, null)
                     }
                 }
             }
@@ -392,5 +444,161 @@ object Storage {
 
     fun delete(context: Context, files: List<SavedFile>) {
         for (f in files) runCatching { context.contentResolver.delete(Uri.parse(f.uri), null, null) }
+    }
+}
+
+/**
+ * Videos lifted from a web player are often "fragmented" MP4s, the streaming flavour. Players cope,
+ * but the gallery can't read their length or make a thumbnail and so leaves them out.
+ */
+object Mp4 {
+    private val known = setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "mp4", "m4v", "mov", "webm")
+
+    /** Some servers send no usable type; go by the first bytes instead. Returns the (possibly renamed) file. */
+    fun nameByContent(file: File): File {
+        if (file.extension.lowercase() in known) return file
+        val head = ByteArray(12)
+        val read = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        if (read < 12) return file
+        val text = String(head, Charsets.ISO_8859_1)
+        val ext = when {
+            text.substring(4, 8) == "ftyp" -> "mp4"
+            head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "jpg"
+            text.startsWith("\u0089PNG") -> "png"
+            text.startsWith("RIFF") && text.endsWith("WEBP") -> "webp"
+            else -> return file
+        }
+        val renamed = File(file.parentFile, file.nameWithoutExtension + "." + ext)
+        return if (file.renameTo(renamed)) renamed else file
+    }
+
+    /** True when a "moof" box shows up among the file's top-level boxes. */
+    fun isFragmented(file: File): Boolean = runCatching {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            var pos = 0L
+            val length = raf.length()
+            repeat(64) {
+                if (pos + 8 > length) return@use false
+                raf.seek(pos)
+                var size = raf.readInt().toLong() and 0xFFFFFFFFL
+                val type = ByteArray(4).also { raf.readFully(it) }.toString(Charsets.ISO_8859_1)
+                if (type == "moof") return@use true
+                if (size == 1L) size = raf.readLong()
+                if (size < 8) return@use false
+                pos += size
+            }
+            false
+        }
+    }.getOrDefault(false)
+
+    /** Start and end of the contents of the first [type] box between [from] and [to]. */
+    private fun box(raf: java.io.RandomAccessFile, from: Long, to: Long, type: String): Pair<Long, Long>? {
+        var pos = from
+        while (pos + 8 <= to) {
+            raf.seek(pos)
+            var size = raf.readInt().toLong() and 0xFFFFFFFFL
+            val name = ByteArray(4).also { raf.readFully(it) }.toString(Charsets.ISO_8859_1)
+            var header = 8L
+            if (size == 1L) {
+                size = raf.readLong()
+                header = 16L
+            } else if (size == 0L) {
+                size = to - pos
+            }
+            if (size < header) return null
+            if (name == type) return (pos + header) to minOf(pos + size, to)
+            pos += size
+        }
+        return null
+    }
+
+    /**
+     * Sets the video's "recorded on" date to now. Galleries sort by it, so an old story or post
+     * would otherwise be filed years back, where nobody looks for something saved today.
+     */
+    fun stampNow(file: File) {
+        runCatching {
+            java.io.RandomAccessFile(file, "rw").use { raf ->
+                val moov = box(raf, 0, raf.length(), "moov") ?: return
+                val mvhd = box(raf, moov.first, moov.second, "mvhd") ?: return
+                raf.seek(mvhd.first)
+                val version = raf.readByte().toInt()
+                raf.skipBytes(3)
+                // MP4 counts seconds from 1904.
+                val now = System.currentTimeMillis() / 1000 + 2_082_844_800L
+                if (version == 1) {
+                    raf.writeLong(now)
+                    raf.writeLong(now)
+                } else {
+                    raf.writeInt(now.toInt())
+                    raf.writeInt(now.toInt())
+                }
+            }
+        }.onFailure { android.util.Log.w("Hawk", "Could not re-date ${file.name}", it) }
+    }
+
+    /** True for an MP4 that opens fine but holds no picture: one half of a split stream. */
+    fun soundOnly(file: File): Boolean {
+        val extractor = android.media.MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val mimes = (0 until extractor.trackCount).map {
+                extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+            }
+            mimes.any { it.startsWith("audio/") } && mimes.none { it.startsWith("video/") }
+        } catch (e: Throwable) {
+            false
+        } finally {
+            extractor.release()
+        }
+    }
+
+    /** Copies the same pictures and sound, untouched, into an ordinary MP4. Leaves the file alone on failure. */
+    fun rewrite(file: File): Boolean {
+        val out = File(file.parentFile, file.nameWithoutExtension + ".fixed.tmp")
+        val extractor = android.media.MediaExtractor()
+        var muxer: android.media.MediaMuxer? = null
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            muxer = android.media.MediaMuxer(out.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val tracks = HashMap<Int, Int>()
+            var bufferSize = 2 shl 20
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+                extractor.selectTrack(i)
+                tracks[i] = muxer.addTrack(format)
+                if (format.containsKey(android.media.MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    bufferSize = maxOf(bufferSize, format.getInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE))
+                }
+                if (format.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                    muxer.setOrientationHint(format.getInteger(android.media.MediaFormat.KEY_ROTATION))
+                }
+            }
+            if (tracks.isEmpty()) return false
+            muxer.start()
+            val buffer = java.nio.ByteBuffer.allocate(bufferSize)
+            val info = android.media.MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val key = extractor.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                info.set(0, size, extractor.sampleTime, if (key) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                tracks[extractor.sampleTrackIndex]?.let { muxer.writeSampleData(it, buffer, info) }
+                extractor.advance()
+            }
+            muxer.stop()
+            muxer.release()
+            muxer = null
+            out.length() > 0 && file.delete() && out.renameTo(file)
+        } catch (e: Throwable) {
+            android.util.Log.w("Hawk", "Could not rewrite ${file.name}", e)
+            false
+        } finally {
+            runCatching { muxer?.release() }
+            extractor.release()
+            out.delete()
+        }
     }
 }

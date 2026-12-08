@@ -80,6 +80,14 @@ class HawkViewModel : ViewModel() {
         }
     }
 
+    /** Media that was already found some other way (picked off a page in the in-app browser). */
+    fun present(info: MediaInfo) {
+        job?.cancel()
+        lookupId++
+        val preset = DefaultQuality.pick(info, Settings.defaultQuality(info.platform))
+        if (preset != null) download(info, preset) else lookup = Lookup.Found(info)
+    }
+
     fun dismissLookup() {
         job?.cancel()
         lookup = Lookup.Idle
